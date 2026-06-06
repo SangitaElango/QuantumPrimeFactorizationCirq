@@ -1,0 +1,122 @@
+import cirq
+import fractions
+import math
+import numpy as np
+
+class ModularExpGate(cirq.Gate):
+   
+    def __init__(self, target_register_size: int, a: int, N: int, exponent: int):
+        self._target_register_size = target_register_size
+        self.a = a
+        self.N = N
+        self.exponent = exponent
+
+    def _num_qubits_(self) -> int:
+        return self._target_register_size
+
+    def _unitary_(self):
+        # Calculate matrix dimensions based on number of qubits
+        dim = 1 << self._target_register_size
+        matrix = np.zeros((dim, dim), dtype=complex)
+        
+        # Calculate the modular multiplier: a^exponent mod N
+        multiplier = pow(self.a, self.exponent, self.N)
+        
+        # Construct the permutation matrix
+        for x in range(dim):
+            if x < self.N:
+                # Multiply x by the multiplier modulo N
+                y = (x * multiplier) % self.N
+                matrix[y, x] = 1.0
+            else:
+                # Identity matrix for states outside the computational basis mod N
+                matrix[x, x] = 1.0
+                
+        return matrix
+
+    def _circuit_diagram_info_(self, args):
+        return cirq.CircuitDiagramInfo(wire_symbols=[f"U_{self.a}^{self.exponent}"] * self._num_qubits_())
+
+def run_shors_algorithm(N=15, a=7):
+    print(f"Attempting to factor N = {N} using a = {a}...\n")
+    
+    # 1. Classical sanity check
+    if math.gcd(a, N) != 1:
+        print(f"Lucky guess! {a} and {N} share a common factor: {math.gcd(a, N)}")
+        return
+
+    # 2. Determine register sizes
+    # We need L qubits for the target register and 2*L for the counting register 
+    L = math.ceil(math.log2(N))
+    num_counting_qubits = 2 * L
+    num_target_qubits = L
+
+    # 3. Create the quantum registers
+    counting_qubits = cirq.LineQubit.range(num_counting_qubits)
+    target_qubits = cirq.LineQubit.range(num_counting_qubits, num_counting_qubits + num_target_qubits)
+
+    circuit = cirq.Circuit()
+
+    # 4. Initialize registers
+    # Put the counting register into a uniform superposition
+    circuit.append(cirq.H.on_each(*counting_qubits))
+    # Set the target register to the computational basis state |1>
+    circuit.append(cirq.X(target_qubits[-1])) 
+
+    # 5. Apply Controlled Modular Exponentiation
+    # Iterate backwards through counting qubits to align with Big-Endian measurement
+    for j, count_qubit in enumerate(reversed(counting_qubits)):
+        exponent = 2 ** j
+        mod_exp_gate = ModularExpGate(num_target_qubits, a, N, exponent)
+        # Apply the controlled unitary using Cirq's built-in .controlled() method
+        circuit.append(mod_exp_gate.controlled().on(count_qubit, *target_qubits))
+
+    # 6. Apply the Inverse Quantum Fourier Transform (IQFT)
+    qft_op = cirq.qft(*counting_qubits)
+    circuit.append(cirq.inverse(qft_op))
+
+    # 7. Measure the counting register
+    circuit.append(cirq.measure(*counting_qubits, key='phase_measurement'))
+
+    # 8. Run the Simulation
+    print("Executing the quantum circuit...")
+    simulator = cirq.Simulator()
+    result = simulator.run(circuit, repetitions=1)
+    
+    # 9. Classical Post-Processing
+    measured_val = result.measurements['phase_measurement'][0]
+    
+    # Convert the bit array back to an integer
+    measured_int = int("".join(str(bit) for bit in measured_val), 2)
+    print(f"Measured Integer: {measured_int}")
+    
+    if measured_int == 0:
+        print("Measured 0. The algorithm failed to find a non-trivial period. Try again.")
+        return
+        
+    # Calculate the estimated phase
+    phase = measured_int / (2 ** num_counting_qubits)
+    print(f"Estimated Phase: {phase}")
+    
+    # Find the denominator of the phase fraction to get the period (r)
+    fraction = fractions.Fraction(phase).limit_denominator(N)
+    r = fraction.denominator
+    print(f"Estimated Period (r): {r}")
+    
+    if r % 2 != 0:
+        print("\nFailure: Period 'r' is odd. The algorithm must be rerun.")
+        return
+        
+    # Verify the period yields valid factors
+    half_power = pow(a, r // 2, N)
+    if half_power == N - 1:
+        print("\nFailure: Found trivial factors. The algorithm must be rerun.")
+        return
+        
+    factor1 = math.gcd(half_power - 1, N)
+    factor2 = math.gcd(half_power + 1, N)
+    
+    print(f"\nSuccess! Found factors of {N}: {factor1} and {factor2}")
+
+if __name__ == "__main__":
+    run_shors_algorithm(N=15, a=7)
